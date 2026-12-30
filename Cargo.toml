@@ -8,9 +8,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+horizon-mod-api = { path = "../../../crates/horizon-mod-api" }
 
 [workspace]
+
+[package.metadata.horizon]
+sdk = "2da1c007d805b4090fc10812762944a3d1a59667"
 
 [profile.horizon-wasm.package.horizon-mod-vocab]
 codegen-units = 16
