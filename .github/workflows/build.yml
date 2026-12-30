@@ -1,0 +1,31 @@
+name: Build NCLR WASM Mod
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.99.1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+          targets: wasm32-unknown-unknown
+
+      - name: Add rust-src
+        run: rustup component add rust-src
+
+      - name: Build WASM .hmod
+        run: cargo horizon-mod build --wasm
+
+      - name: Upload .hmod
+        uses: actions/upload-artifact@v4
+        with:
+          name: autotool-nclr-wasm-hmod
+          path: "target/horizon-mod/*.hmod"
+          if-no-files-found: error
