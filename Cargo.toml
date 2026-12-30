@@ -1,13 +1,22 @@
 [package]
-name = "autotool"
-version = "1.0.0"
-edition = "2021"
+name = "myclient"
+version = "0.2.0"
+edition = "2024"
+publish = false
 
-[package.metadata.horizon]
-# 优先使用 NCLR 套件锁定的 sdk-tree 提交
-sdk = "5469c747"
-# 如果上述构建在镜像中不存在，可尝试换成下面这个
-# sdk = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+[lib]
+crate-type = ["cdylib"]
 
 [dependencies]
-horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+horizon-mod-api = { path = "../../../crates/horizon-mod-api" }
+
+[workspace]
+
+[package.metadata.horizon]
+sdk = "2da1c007d805b4090fc10812762944a3d1a59667"
+
+[profile.horizon-wasm.package.horizon-mod-vocab]
+codegen-units = 16
+
+[profile.horizon-wasm.package.horizon-mod-api]
+codegen-units = 16
