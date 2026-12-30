@@ -13,7 +13,7 @@ horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 [workspace]
 
 [package.metadata.horizon]
-sdk = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+sdk = "2da1c007d805b4090fc10812762944a3d1a59667"
 
 [profile.horizon-wasm.package.horizon-mod-vocab]
 codegen-units = 16
