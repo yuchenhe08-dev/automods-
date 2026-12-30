@@ -9,7 +9,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     steps:
       - uses: actions/checkout@v4
 
@@ -22,37 +21,32 @@ jobs:
       - name: Add rust-src
         run: rustup component add rust-src
 
-      - name: Fetch Horizon SDK api-source
+      - name: Fetch SDK api-source
         run: |
           set -e
-          SDK_SHA="2da1c007d805b4090fc10812762944a3d1a59667"
-          SDK_URL="https://github.com/arismoko/horizon/releases/download/sdk-${SDK_SHA}/api-source.tar.xz"
-          
+          SDK_ID="ee172b7b26ebc080a62d0914363e5e3c4de68c84"
           mkdir -p .horizon/sdk/api
-          echo "Downloading SDK from: $SDK_URL"
-          curl -fL "$SDK_URL" -o /tmp/api-source.tar.xz
-          
-          tar -xf /tmp/api-source.tar.xz -C .horizon/sdk/api --strip-components=1
-          
-          echo "Verifying SDK crate exists:"
+          # 优先官方仓库，失败则用 arismoko 镜像
+          for BASE in "https://github.com/horizon-rust/horizon/releases/download" \
+                      "https://github.com/arismoko/horizon/releases/download"; do
+            URL="${BASE}/sdk-${SDK_ID}/api-source.tar.xz"
+            echo "Trying: $URL"
+            if curl -fL "$URL" -o /tmp/api-source.tar.xz; then
+              tar -xf /tmp/api-source.tar.xz -C .horizon/sdk/api --strip-components=1
+              break
+            fi
+          done
           ls -la .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
 
-      - name: Build WASM
-        run: cargo build --target wasm32-unknown-unknown --release
+      - name: Install cargo-horizon-mod
+        run: cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
 
-      - name: Pack .hmod
-        run: |
-          MOD_ID=$(grep '^id' horizon-mod.toml | sed 's/.*"\(.*\)"/\1/')
-          OUT="$RUNNER_TEMP/hmod/$MOD_ID"
-          mkdir -p "$OUT"
-          cp horizon-mod.toml Cargo.toml "$OUT/"
-          cp -r src "$OUT/"
-          cp target/wasm32-unknown-unknown/release/*.wasm "$OUT/mod.wasm"
-          (cd "$OUT" && zip -r "$RUNNER_TEMP/hmod/${MOD_ID}.hmod" .)
+      - name: Build WASM .hmod
+        run: cargo horizon-mod build --wasm
 
       - name: Upload .hmod
         uses: actions/upload-artifact@v4
         with:
           name: myclient-wasm-hmod
-          path: "${{ runner.temp }}/hmod/*.hmod"
+          path: "target/horizon-mod/*.hmod"
           if-no-files-found: error
