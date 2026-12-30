@@ -1,9 +1,10 @@
 use std::sync::{Mutex, MutexGuard};
 use mod_api::{
-    ClientHost, ClientTickPreEvent, CrosshairTarget, Flow, RenderLevelStage,
-    RenderLevelStageEvent, RenderWeatherEvent, TickWeatherEffectsEvent,
+    ClientHost, ClientTickPreEvent, CrosshairTarget, EntityShadowsEvent, Flow, RenderLevelStage,
+    RenderLevelStageEvent, RenderWeatherEvent, TickWeatherEffectsEvent, ViewBobbingEvent,
     WorldDepth, WorldLine, GuiRenderPostEvent, Hooks, KeyRegistration,
     MouseButtonPreEvent, Registrar, RegistrationContext, ScreenRenderPostEvent, SettingSpec,
+    TouchInputEvent,
 };
 
 const ID: &str = "myclient";
@@ -36,12 +37,10 @@ const PLAYER_ESP: usize = 8;
 const AUTOWEAPON: usize = 9;
 const LOWHP_WARN: usize = 10;
 
-// 模块之后 6 项：
-// 0=选方块, 1=优先, 2=距离, 3=冷却, 4=上一页, 5=下一页
+// 模块之后 6 项：0=选方块, 1=优先, 2=距离, 3=冷却, 4=上一页, 5=下一页
 const TOTAL_ITEMS: usize = MOD_COUNT + 6;
-
 const PER_COL: usize = 6;
-const PER_PAGE: usize = PER_COL * 2; // 两列，每页 12 项
+const PER_PAGE: usize = PER_COL * 2;
 
 const RANGES: [f64; 3] = [2.0, 2.5, 3.0];
 const COOLDOWNS: [u64; 3] = [650, 1000, 1600];
@@ -80,7 +79,6 @@ struct State {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    // 默认开：信息显示、自动换工具
     on: [
         true,  // HUD
         false, // COORDS
@@ -173,7 +171,6 @@ fn pick_block(host: &dyn ClientHost) {
     }
 }
 
-// 根据方块名称判断推荐工具类型
 fn required_tool(block: &str) -> &'static str {
     let b = block.to_lowercase();
     if b.contains("log")
@@ -210,7 +207,6 @@ fn required_tool(block: &str) -> &'static str {
     }
 }
 
-// 从 ItemStack 的 Debug 信息里估算工具类型与材质速度
 fn item_tool_score(dbg: &str, want: &str) -> f32 {
     let d = dbg.to_lowercase();
     let has = |name: &str| d.contains(name);
@@ -249,7 +245,6 @@ fn item_tool_score(dbg: &str, want: &str) -> f32 {
     }
 }
 
-// 从 ItemStack Debug 信息里估算武器评分（剑/斧）
 fn item_weapon_score(dbg: &str) -> f32 {
     let d = dbg.to_lowercase();
     let has = |name: &str| d.contains(name);
@@ -279,14 +274,12 @@ fn item_weapon_score(dbg: &str) -> f32 {
     if is_sword { base + 0.5 } else { base }
 }
 
-// 切换快捷栏：优先使用官方 select_hotbar_slot；如果当前 SDK 没有，改成 click_mapping 那行
 fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
     if slot < 9 {
         let _ = host.select_hotbar_slot(slot as u8);
     }
 }
 
-// 自动换工具：准星对着方块时，切换到最合适的快捷栏工具
 fn auto_tool(host: &mut dyn ClientHost) {
     if screen_up(host) {
         return;
@@ -342,7 +335,6 @@ fn auto_tool(host: &mut dyn ClientHost) {
     }
 }
 
-// 自动换武器：准星对着敌对生物时，切换到快捷栏里评分最高的剑/斧
 fn auto_weapon(host: &mut dyn ClientHost) {
     if screen_up(host) {
         return;
@@ -428,7 +420,6 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
             continue;
         };
 
-        // 玩家实体单独收集，排除自己
         if kind.to_lowercase().contains("player") {
             if distance(me, p) > 0.5 && players.len() < 32 {
                 players.push(p);
@@ -672,7 +663,6 @@ impl Hooks for MyClient {
             }
         }
 
-        // 自动疾跑
         let forward = host
             .mapping_physical_down("key.forward")
             .ok()
@@ -722,7 +712,6 @@ impl Hooks for MyClient {
         };
         page = page.min(pc.saturating_sub(1));
 
-        // 信息显示
         if on[HUD] {
             let mut msg = format!("FPS: {fps}");
             if let Some(p) = host.local_player() {
@@ -740,7 +729,6 @@ impl Hooks for MyClient {
             event.batch.text(&msg, [8.0, 8.0], 0xFFFFFFFF, false);
         }
 
-        // 坐标显示
         if on[COORDS] {
             if let Some(cam) = host.camera() {
                 let p = cam.position;
@@ -749,7 +737,6 @@ impl Hooks for MyClient {
             }
         }
 
-        // 低血量警告
         if on[LOWHP_WARN] {
             if let Some(p) = host.local_player() {
                 if let Some(hp) = host.living(p.entity()).and_then(|l| l.health(host)) {
@@ -772,7 +759,6 @@ impl Hooks for MyClient {
             }
         }
 
-        // HUD 诊断：菜单没展开时显示快捷栏物品 Debug
         if on[HUD] && !open {
             if let Some(p) = host.local_player() {
                 if let Some(inv) = p.inventory(host) {
@@ -797,14 +783,12 @@ impl Hooks for MyClient {
             }
         }
 
-        // 菜单标题
         event.batch.fill([MENU_X, MENU_Y, MENU_W, ROW_H - 2.0], 0xC0000000);
         let title = format!("MyClient 菜单 ({}/{})", page + 1, pc);
         event
             .batch
             .text(&title, [MENU_X + 6.0, MENU_Y + 5.0], 0xFFFFFF55, false);
 
-        // 菜单项
         if open {
             let page_start = page * PER_PAGE;
             for i in 0..PER_PAGE {
@@ -899,8 +883,36 @@ impl Hooks for MyClient {
         }
     }
 
+    fn entity_shadows(&self, _host: &dyn ClientHost, _e: &mut EntityShadowsEvent) -> Flow {
+        if state().on[PERF] {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn view_bobbing(&self, _host: &dyn ClientHost, event: &mut ViewBobbingEvent) {
+        if state().on[PERF] {
+            event.bob_view = false;
+            event.strength = 0.0;
+        }
+    }
+
     fn screen_render_post(&self, host: &dyn ClientHost, _e: &mut ScreenRenderPostEvent<'_>) {
         state().screen_seen = host.millis();
+    }
+
+    fn touch_input(&self, host: &mut dyn ClientHost, event: &mut TouchInputEvent) -> Flow {
+        if event.cancelled || event.phase != 0 {
+            return Flow::Continue;
+        }
+        let size = state().size;
+        let p = [event.point[0] * size[0], event.point[1] * size[1]];
+        if click(host, p) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 
     fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut MouseButtonPreEvent) -> Flow {
