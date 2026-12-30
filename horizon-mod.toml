@@ -1,7 +1,7 @@
 id = "myclient"
 name = "MyClient"
 version = "0.2.0"
-description = "菜单、信息显示、方框、方块高亮、自动疾跑、打怪与自动换工具"
+description = "菜单、信息显示、方框、方块高亮、自动疾跑、打怪、自动换工具与武器"
 authors = ["me"]
 api = "0.2"
 side = "both"
