@@ -7,10 +7,23 @@ use mod_api::{
 };
 
 const ID: &str = "myclient";
-const MODULES: [&str; 8] = [
-    "信息显示", "坐标显示", "自动疾跑", "性能优化",
-    "怪物方框", "方块高亮", "自动打怪", "自动换工具",
+
+const MODULES: [&str; 11] = [
+    "信息显示",
+    "坐标显示",
+    "自动疾跑",
+    "性能优化",
+    "怪物方框",
+    "方块高亮",
+    "自动打怪",
+    "自动换工具",
+    "玩家方框",
+    "自动换武器",
+    "低血量警告",
 ];
+
+const MOD_COUNT: usize = 11;
+
 const HUD: usize = 0;
 const COORDS: usize = 1;
 const SPRINT: usize = 2;
@@ -19,10 +32,17 @@ const ESP: usize = 4;
 const BLOCKS: usize = 5;
 const ATTACK: usize = 6;
 const AUTOTOOL: usize = 7;
+const PLAYER_ESP: usize = 8;
+const AUTOWEAPON: usize = 9;
+const LOWHP_WARN: usize = 10;
 
-// 8 个模块开关 + 4 个按钮：8=选方块，9=优先，10=距离，11=冷却
-const ITEMS: usize = 12;
+// 模块之后 6 项：
+// 0=选方块, 1=优先, 2=距离, 3=冷却, 4=上一页, 5=下一页
+const TOTAL_ITEMS: usize = MOD_COUNT + 6;
+
 const PER_COL: usize = 6;
+const PER_PAGE: usize = PER_COL * 2; // 两列，每页 12 项
+
 const RANGES: [f64; 3] = [2.0, 2.5, 3.0];
 const COOLDOWNS: [u64; 3] = [650, 1000, 1600];
 const RADIUS: i32 = 12;
@@ -34,7 +54,7 @@ const MENU_W: f32 = 96.0;
 const ROW_H: f32 = 18.0;
 
 struct State {
-    on: [bool; 8],
+    on: [bool; MOD_COUNT],
     low_hp_first: bool,
     range: usize,
     cooldown: usize,
@@ -42,10 +62,12 @@ struct State {
     layers: [Vec<[i32; 3]>; LAYERS],
     layer: usize,
     mobs: Vec<[f64; 3]>,
+    players: Vec<[f64; 3]>,
     target: Option<([f64; 3], f64, f64)>,
     last_attack: u64,
     last_tool_switch: u64,
     open: bool,
+    page: usize,
     loaded: bool,
     dirty: bool,
     sprinting: bool,
@@ -58,8 +80,20 @@ struct State {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    // 默认开启信息显示、自动换工具
-    on: [true, false, false, false, false, false, false, true],
+    // 默认开：信息显示、自动换工具
+    on: [
+        true,  // HUD
+        false, // COORDS
+        false, // SPRINT
+        false, // PERF
+        false, // ESP
+        false, // BLOCKS
+        false, // ATTACK
+        true,  // AUTOTOOL
+        false, // PLAYER_ESP
+        false, // AUTOWEAPON
+        false, // LOWHP_WARN
+    ],
     low_hp_first: false,
     range: 2,
     cooldown: 1,
@@ -67,10 +101,12 @@ static STATE: Mutex<State> = Mutex::new(State {
     layers: [const { Vec::new() }; LAYERS],
     layer: 0,
     mobs: Vec::new(),
+    players: Vec::new(),
     target: None,
     last_attack: 0,
     last_tool_switch: 0,
     open: false,
+    page: 0,
     loaded: false,
     dirty: false,
     sprinting: false,
@@ -90,13 +126,23 @@ fn screen_up(host: &dyn ClientHost) -> bool {
     host.millis().saturating_sub(state().screen_seen) < 150
 }
 
-fn label(s: &State, i: usize) -> String {
-    match i {
-        0..=7 => format!("{} {}", if s.on[i] { "[开]" } else { "[关]" }, MODULES[i]),
-        8 => "选取瞄准方块".to_string(),
-        9 => format!("优先: {}", if s.low_hp_first { "残血" } else { "最近" }),
-        10 => format!("距离: {:.1}", RANGES[s.range]),
-        _ => format!("冷却: {}ms", COOLDOWNS[s.cooldown]),
+fn page_count() -> usize {
+    (TOTAL_ITEMS + PER_PAGE - 1) / PER_PAGE
+}
+
+fn label(s: &State, idx: usize) -> String {
+    if idx < MOD_COUNT {
+        format!("{} {}", if s.on[idx] { "[开]" } else { "[关]" }, MODULES[idx])
+    } else {
+        match idx - MOD_COUNT {
+            0 => "选取瞄准方块".to_string(),
+            1 => format!("优先: {}", if s.low_hp_first { "残血" } else { "最近" }),
+            2 => format!("距离: {:.1}", RANGES[s.range]),
+            3 => format!("冷却: {}ms", COOLDOWNS[s.cooldown]),
+            4 => "上一页".to_string(),
+            5 => "下一页".to_string(),
+            _ => String::new(),
+        }
     }
 }
 
@@ -186,7 +232,6 @@ fn item_tool_score(dbg: &str, want: &str) -> f32 {
         return 0.0;
     }
 
-    // Minecraft 原版挖掘速度大致排序
     if has("gold") || has("golden") {
         12.0
     } else if has("netherite") {
@@ -204,30 +249,46 @@ fn item_tool_score(dbg: &str, want: &str) -> f32 {
     }
 }
 
+// 从 ItemStack Debug 信息里估算武器评分（剑/斧）
+fn item_weapon_score(dbg: &str) -> f32 {
+    let d = dbg.to_lowercase();
+    let has = |name: &str| d.contains(name);
+
+    let is_sword = has("sword");
+    let is_axe = has("axe") && !has("pickaxe");
+    if !is_sword && !is_axe {
+        return 0.0;
+    }
+
+    let base = if has("netherite") {
+        10.0
+    } else if has("diamond") {
+        9.0
+    } else if has("iron") {
+        7.0
+    } else if has("stone") {
+        5.0
+    } else if has("gold") || has("golden") {
+        4.0
+    } else if has("wood") || has("wooden") {
+        3.0
+    } else {
+        2.0
+    };
+
+    if is_sword { base + 0.5 } else { base }
+}
+
+// 切换快捷栏：优先使用官方 select_hotbar_slot；如果当前 SDK 没有，改成 click_mapping 那行
 fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
     if slot < 9 {
-        let key = format!("key.hotbar.{}", slot + 1);
-        let _ = host.click_mapping(&key);
+        let _ = host.select_hotbar_slot(slot as u8);
     }
 }
 
-// 自动换工具：按住攻击键挖掘时，切换到最合适的快捷栏工具
+// 自动换工具：准星对着方块时，切换到最合适的快捷栏工具
 fn auto_tool(host: &mut dyn ClientHost) {
     if screen_up(host) {
-        return;
-    }
-
-    let attack_down = host
-        .mapping("key.attack")
-        .ok()
-        .flatten()
-        .is_some_and(|m| m.down)
-        || host
-            .mapping_physical_down("key.attack")
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-    if !attack_down {
         return;
     }
 
@@ -249,9 +310,7 @@ fn auto_tool(host: &mut dyn ClientHost) {
     let Some(player) = host.local_player() else {
         return;
     };
-    // selected_slot 返回 Option<usize>
     let current = player.selected_slot(host).unwrap_or(0);
-    // inventory 返回 Vec<ItemStack>
     let Some(inv) = player.inventory(host) else {
         return;
     };
@@ -268,6 +327,55 @@ fn auto_tool(host: &mut dyn ClientHost) {
         }
         let dbg = format!("{:?}", stack);
         let score = item_tool_score(&dbg, want);
+        if score > best_score {
+            best_score = score;
+            best_slot = slot;
+        }
+    }
+
+    if best_score > 0.0 && best_slot != current {
+        let now = host.millis();
+        if now.saturating_sub(state().last_tool_switch) >= 200 {
+            switch_hotbar(host, best_slot);
+            state().last_tool_switch = now;
+        }
+    }
+}
+
+// 自动换武器：准星对着敌对生物时，切换到快捷栏里评分最高的剑/斧
+fn auto_weapon(host: &mut dyn ClientHost) {
+    if screen_up(host) {
+        return;
+    }
+
+    let Some(CrosshairTarget::Entity { entity, .. }) = host.crosshair_target() else {
+        return;
+    };
+    let kind = entity.kind(host).map(|k| k.id(host)).unwrap_or_default();
+    if !host.entity_type_is_enemy(&kind) {
+        return;
+    }
+
+    let Some(player) = host.local_player() else {
+        return;
+    };
+    let current = player.selected_slot(host).unwrap_or(0);
+    let Some(inv) = player.inventory(host) else {
+        return;
+    };
+
+    let mut best_slot = current;
+    let mut best_score = 0.0_f32;
+
+    for slot in 0..9 {
+        let Some(stack) = inv.get(slot) else {
+            continue;
+        };
+        if stack.count() == 0 {
+            continue;
+        }
+        let dbg = format!("{:?}", stack);
+        let score = item_weapon_score(&dbg);
         if score > best_score {
             best_score = score;
             best_slot = slot;
@@ -311,21 +419,38 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
     };
     let low_hp_first = state().low_hp_first;
     let mut mobs = Vec::new();
+    let mut players = Vec::new();
     let mut best: Option<([f64; 3], f64, f64)> = None;
+
     for e in &list {
         let kind = e.kind(host).map(|k| k.id(host)).unwrap_or_default();
-        if !host.entity_type_is_enemy(&kind) {
-            continue;
-        }
         let Some(p) = e.position(host) else {
             continue;
         };
+
+        // 玩家实体单独收集，排除自己
+        if kind.to_lowercase().contains("player") {
+            if distance(me, p) > 0.5 && players.len() < 32 {
+                players.push(p);
+            }
+            continue;
+        }
+
+        if !host.entity_type_is_enemy(&kind) {
+            continue;
+        }
+
         let dist = distance(me, p);
         if dist > 48.0 || mobs.len() >= 100 {
             continue;
         }
-        let hp = host.living(*e).and_then(|l| l.health(host)).map(|h| h as f64).unwrap_or(0.0);
+        let hp = host
+            .living(*e)
+            .and_then(|l| l.health(host))
+            .map(|h| h as f64)
+            .unwrap_or(0.0);
         mobs.push(p);
+
         let better = match best {
             None => true,
             Some((_, d, h)) => {
@@ -340,8 +465,10 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
             best = Some((p, dist, hp));
         }
     }
+
     let mut s = state();
     s.mobs = mobs;
+    s.players = players;
     s.target = best;
 }
 
@@ -369,7 +496,13 @@ fn push_box(lines: &mut Vec<WorldLine>, min: [f64; 3], size: [f64; 3], color: u3
     for i in 0..8 {
         for bit in [1, 2, 4] {
             if i & bit == 0 {
-                lines.push(WorldLine::new(corner(i), corner(i | bit), color, 1.5, WorldDepth::ThroughWalls));
+                lines.push(WorldLine::new(
+                    corner(i),
+                    corner(i | bit),
+                    color,
+                    1.5,
+                    WorldDepth::ThroughWalls,
+                ));
             }
         }
     }
@@ -379,30 +512,75 @@ fn click(host: &dyn ClientHost, p: [f32; 2]) -> bool {
     if !host.playing() || screen_up(host) {
         return false;
     }
+
     let now = host.millis();
     let open = state().open;
+    let page = state().page;
+
     let header = inside(p, [MENU_X, MENU_Y]);
-    let item = (0..ITEMS).find(|&i| open && inside(p, item_pos(i)));
-    if !header && item.is_none() {
+
+    let mut clicked: Option<usize> = None;
+    if open {
+        let page_start = page * PER_PAGE;
+        for i in 0..PER_PAGE {
+            let idx = page_start + i;
+            if idx >= TOTAL_ITEMS {
+                break;
+            }
+            if inside(p, item_pos(i)) {
+                clicked = Some(idx);
+                break;
+            }
+        }
+    }
+
+    if !header && clicked.is_none() {
         return false;
     }
     if now.saturating_sub(state().last_click) <= 200 {
         return true;
     }
     state().last_click = now;
-    match item {
-        None => state().open = !state().open,
-        Some(8) => pick_block(host),
-        Some(i) => {
+
+    match clicked {
+        None => {
             let mut s = state();
-            match i {
-                9 => s.low_hp_first = !s.low_hp_first,
-                10 => s.range = (s.range + 1) % RANGES.len(),
-                11 => s.cooldown = (s.cooldown + 1) % COOLDOWNS.len(),
-                _ => s.on[i] = !s.on[i],
+            s.open = !s.open;
+        }
+        Some(idx) => {
+            if idx < MOD_COUNT {
+                let mut s = state();
+                s.on[idx] = !s.on[idx];
+            } else {
+                match idx - MOD_COUNT {
+                    0 => pick_block(host),
+                    1 => {
+                        let mut s = state();
+                        s.low_hp_first = !s.low_hp_first;
+                    }
+                    2 => {
+                        let mut s = state();
+                        s.range = (s.range + 1) % RANGES.len();
+                    }
+                    3 => {
+                        let mut s = state();
+                        s.cooldown = (s.cooldown + 1) % COOLDOWNS.len();
+                    }
+                    4 => {
+                        let mut s = state();
+                        s.page = s.page.saturating_sub(1);
+                    }
+                    5 => {
+                        let mut s = state();
+                        let max = page_count().saturating_sub(1);
+                        s.page = (s.page + 1).min(max);
+                    }
+                    _ => {}
+                }
             }
         }
     }
+
     state().dirty = true;
     true
 }
@@ -432,12 +610,13 @@ impl Hooks for MyClient {
             state().sprinting = false;
             return;
         }
+
         if !state().loaded {
             if let Some(text) = host.setting(ID, "state") {
                 let v: Vec<&str> = text.split(';').collect();
                 if v.len() == 5 {
                     let mut s = state();
-                    for (i, c) in v[0].chars().take(MODULES.len()).enumerate() {
+                    for (i, c) in v[0].chars().take(MOD_COUNT).enumerate() {
                         s.on[i] = c == '1';
                     }
                     s.low_hp_first = v[1] == "1";
@@ -448,6 +627,7 @@ impl Hooks for MyClient {
             }
             state().loaded = true;
         }
+
         let save = {
             let mut s = state();
             let dirty = s.dirty;
@@ -467,15 +647,20 @@ impl Hooks for MyClient {
                 let s = state();
                 (s.on, RANGES[s.range], COOLDOWNS[s.cooldown], s.last_attack)
             };
+
             if on[AUTOTOOL] {
                 auto_tool(host);
+            }
+            if on[AUTOWEAPON] {
+                auto_weapon(host);
             }
             if on[BLOCKS] {
                 scan_layer(host, me);
             }
-            if on[HUD] || on[ESP] {
+            if on[HUD] || on[ESP] || on[PLAYER_ESP] {
                 scan_mobs(host, me);
             }
+
             let now = host.millis();
             if on[ATTACK]
                 && now.saturating_sub(last) >= wait
@@ -487,17 +672,31 @@ impl Hooks for MyClient {
             }
         }
 
-        let forward = host.mapping_physical_down("key.forward").ok().flatten().unwrap_or(false);
+        // 自动疾跑
+        let forward = host
+            .mapping_physical_down("key.forward")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
         let want = state().on[SPRINT] && forward && !screen_up(host);
         let owned = state().sprinting;
-        let down = host.mapping("key.sprint").ok().flatten().is_some_and(|m| m.down);
+        let down = host
+            .mapping("key.sprint")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.down);
         if want && !down {
             state().sprinting = true;
             set_sprint(host, true);
         } else if !want && owned {
             state().sprinting = false;
             set_sprint(host, false);
-            if host.mapping("key.sprint").ok().flatten().is_some_and(|m| m.down) {
+            if host
+                .mapping("key.sprint")
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.down)
+            {
                 set_sprint(host, true);
             }
         }
@@ -507,8 +706,10 @@ impl Hooks for MyClient {
         if event.gui_hidden || !host.playing() || screen_up(host) {
             return;
         }
+
         let now = host.millis();
-        let (on, open, fps) = {
+        let pc = page_count();
+        let (on, open, fps, mut page) = {
             let mut s = state();
             s.size = event.batch.size();
             s.frames += 1;
@@ -517,8 +718,11 @@ impl Hooks for MyClient {
                 s.frames = 0;
                 s.fps_since = now;
             }
-            (s.on, s.open, s.fps)
+            (s.on, s.open, s.fps, s.page)
         };
+        page = page.min(pc.saturating_sub(1));
+
+        // 信息显示
         if on[HUD] {
             let mut msg = format!("FPS: {fps}");
             if let Some(p) = host.local_player() {
@@ -535,6 +739,8 @@ impl Hooks for MyClient {
             }
             event.batch.text(&msg, [8.0, 8.0], 0xFFFFFFFF, false);
         }
+
+        // 坐标显示
         if on[COORDS] {
             if let Some(cam) = host.camera() {
                 let p = cam.position;
@@ -542,13 +748,87 @@ impl Hooks for MyClient {
                 event.batch.text(&msg, [8.0, 19.0], 0xFFFFFFFF, false);
             }
         }
+
+        // 低血量警告
+        if on[LOWHP_WARN] {
+            if let Some(p) = host.local_player() {
+                if let Some(hp) = host.living(p.entity()).and_then(|l| l.health(host)) {
+                    if hp < 8.0 {
+                        let [sw, sh] = event.batch.size();
+                        let red = 0x80FF0000;
+                        let thick = 6.0;
+                        event.batch.fill([0.0, 0.0, sw, thick], red);
+                        event.batch.fill([0.0, sh - thick, sw, thick], red);
+                        event.batch.fill([0.0, 0.0, thick, sh], red);
+                        event.batch.fill([sw - thick, 0.0, thick, sh], red);
+                        event.batch.text(
+                            "低血量!",
+                            [sw / 2.0 - 30.0, sh / 2.0 - 50.0],
+                            0xFFFF4444,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+
+        // HUD 诊断：菜单没展开时显示快捷栏物品 Debug
+        if on[HUD] && !open {
+            if let Some(p) = host.local_player() {
+                if let Some(inv) = p.inventory(host) {
+                    let mut y = 52.0;
+                    for slot in 0..9 {
+                        let Some(stack) = inv.get(slot) else {
+                            continue;
+                        };
+                        if stack.count() == 0 {
+                            continue;
+                        }
+                        let dbg = format!("{:?}", stack);
+                        let short: String = dbg.chars().take(48).collect();
+                        let text = format!("槽{}: {}", slot, short);
+                        event.batch.text(&text, [8.0, y], 0xFFFFFF00, false);
+                        y += 10.0;
+                        if y > 120.0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 菜单标题
         event.batch.fill([MENU_X, MENU_Y, MENU_W, ROW_H - 2.0], 0xC0000000);
-        event.batch.text("MyClient 菜单", [MENU_X + 6.0, MENU_Y + 5.0], 0xFFFFFF55, false);
+        let title = format!("MyClient 菜单 ({}/{})", page + 1, pc);
+        event
+            .batch
+            .text(&title, [MENU_X + 6.0, MENU_Y + 5.0], 0xFFFFFF55, false);
+
+        // 菜单项
         if open {
-            for i in 0..ITEMS {
+            let page_start = page * PER_PAGE;
+            for i in 0..PER_PAGE {
+                let idx = page_start + i;
+                if idx >= TOTAL_ITEMS {
+                    break;
+                }
                 let [x, y] = item_pos(i);
-                let text = label(&state(), i);
-                let color = if i < MODULES.len() && on[i] { 0xFF55FF55 } else { 0xFFCCCCCC };
+                let text = label(&state(), idx);
+
+                let color = if idx < MOD_COUNT {
+                    if on[idx] {
+                        0xFF55FF55
+                    } else {
+                        0xFFCCCCCC
+                    }
+                } else if idx - MOD_COUNT == 4 && page == 0 {
+                    0xFF666666
+                } else if idx - MOD_COUNT == 5 && page + 1 >= pc {
+                    0xFF666666
+                } else {
+                    0xFFCCCCCC
+                };
+
                 event.batch.fill([x, y, MENU_W, ROW_H - 2.0], 0xA0000000);
                 event.batch.text(&text, [x + 4.0, y + 4.0], color, false);
             }
@@ -562,13 +842,31 @@ impl Hooks for MyClient {
         let mut lines = Vec::new();
         {
             let s = state();
+
             if s.on[ESP] {
                 for p in &s.mobs {
                     let red = s.target.is_some_and(|t| t.0 == *p);
                     let color = if red { 0xFFFF3333 } else { 0xFFFFFFFF };
-                    push_box(&mut lines, [p[0] - 0.3, p[1], p[2] - 0.3], [0.6, 1.8, 0.6], color);
+                    push_box(
+                        &mut lines,
+                        [p[0] - 0.3, p[1], p[2] - 0.3],
+                        [0.6, 1.8, 0.6],
+                        color,
+                    );
                 }
             }
+
+            if s.on[PLAYER_ESP] {
+                for p in &s.players {
+                    push_box(
+                        &mut lines,
+                        [p[0] - 0.3, p[1], p[2] - 0.3],
+                        [0.6, 1.8, 0.6],
+                        0xFF33AAFF,
+                    );
+                }
+            }
+
             if s.on[BLOCKS] {
                 for b in s.layers.iter().flatten().take(200) {
                     let min = [b[0] as f64, b[1] as f64, b[2] as f64];
@@ -582,11 +880,23 @@ impl Hooks for MyClient {
     }
 
     fn render_weather(&self, _host: &mut dyn ClientHost, _e: &mut RenderWeatherEvent<'_>) -> Flow {
-        if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
+        if state().on[PERF] {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 
-    fn tick_weather_effects(&self, _host: &mut dyn ClientHost, _e: &mut TickWeatherEffectsEvent<'_>) -> Flow {
-        if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
+    fn tick_weather_effects(
+        &self,
+        _host: &mut dyn ClientHost,
+        _e: &mut TickWeatherEffectsEvent<'_>,
+    ) -> Flow {
+        if state().on[PERF] {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, _e: &mut ScreenRenderPostEvent<'_>) {
@@ -598,6 +908,10 @@ impl Hooks for MyClient {
             return Flow::Continue;
         }
         let p = host.cursor();
-        if click(host, p) { Flow::Cancel } else { Flow::Continue }
+        if click(host, p) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 }
