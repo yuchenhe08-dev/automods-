@@ -8,11 +8,13 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-horizon-mod-api = { path = "../../../crates/horizon-mod-api" }
+# 必须使用此路径，这是 Horizon 工具和启动器唯一接受的格式
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 
 [workspace]
 
 [package.metadata.horizon]
+# 你的 SDK pin
 sdk = "2da1c007d805b4090fc10812762944a3d1a59667"
 
 [profile.horizon-wasm.package.horizon-mod-vocab]
