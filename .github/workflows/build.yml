@@ -1,4 +1,4 @@
-name: Build NCLR WASM Mod
+name: Build MyClient WASM Mod
 
 on:
   push:
@@ -22,17 +22,31 @@ jobs:
       - name: Add rust-src
         run: rustup component add rust-src
 
-      - name: Install cargo-horizon-mod
-        run: cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
+      - name: Download and extract SDK API source
+        run: |
+          mkdir -p .horizon/sdk/api
+          curl -fL "https://github.com/arismoko/horizon/releases/download/sdk-32847fd831fbc510add5a2596e3350a8df2d0790/api-source.tar.xz" \
+            -o api-source.tar.xz
+          tar -xf api-source.tar.xz -C .horizon/sdk/api --strip-components=1
+          ls .horizon/sdk/api/crates/horizon-mod-api
 
-      - name: Build WASM .hmod (SDK via mirror)
-        env:
-          HORIZON_SDK_BASE: https://horizon-mirror.nikitagrimm.de
-        run: cargo horizon-mod build --wasm
+      - name: Build WASM
+        run: cargo build --target wasm32-unknown-unknown --release
+
+      - name: Pack .hmod
+        run: |
+          MOD_ID=$(grep '^id' horizon-mod.toml | sed 's/.*"\(.*\)"/\1/')
+          mkdir -p "target/horizon-mod/${MOD_ID}"
+          cp horizon-mod.toml "target/horizon-mod/${MOD_ID}/"
+          cp target/wasm32-unknown-unknown/release/*.wasm "target/horizon-mod/${MOD_ID}/mod.wasm"
+          # 可选：按 .hmod 布局把 Cargo.toml 和 src 也放进去
+          cp Cargo.toml "target/horizon-mod/${MOD_ID}/"
+          cp -r src "target/horizon-mod/${MOD_ID}/"
+          (cd "target/horizon-mod/${MOD_ID}" && zip -r "../${MOD_ID}.hmod" .)
 
       - name: Upload .hmod
         uses: actions/upload-artifact@v4
         with:
-          name: autotool-nclr-wasm-hmod
+          name: myclient-wasm-hmod
           path: "target/horizon-mod/*.hmod"
           if-no-files-found: error
