@@ -8,16 +8,9 @@ use mod_api::{
 };
 
 const ID: &str = "myclient";
-// 模块注册表：加新功能时在这里加名字
 const MODULES: [&str; 8] = [
-    "信息显示",
-    "坐标显示",
-    "自动疾跑",
-    "性能优化",
-    "怪物方框",
-    "方块高亮",
-    "自动打怪",
-    "自动换工具",
+    "信息显示", "坐标显示", "自动疾跑", "性能优化",
+    "怪物方框", "方块高亮", "自动打怪", "自动换工具",
 ];
 const HUD: usize = 0;
 const COORDS: usize = 1;
@@ -28,7 +21,6 @@ const BLOCKS: usize = 5;
 const ATTACK: usize = 6;
 const AUTOTOOL: usize = 7;
 
-// 菜单中开关之后的四个按钮：8=选方块，9=优先，10=距离，11=冷却
 const ITEMS: usize = 12;
 const PER_COL: usize = 6;
 const RANGES: [f64; 3] = [2.0, 2.5, 3.0];
@@ -66,7 +58,6 @@ struct State {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    // 默认开信息显示和自动换工具，其余关闭
     on: [true, false, false, false, false, false, false, true],
     low_hp_first: false,
     range: 2,
@@ -135,7 +126,7 @@ fn pick_block(host: &dyn ClientHost) {
     }
 }
 
-// 通用快捷栏切换：按下数字键 1~9，沿用你已验证可用的 click_mapping
+// 通用快捷栏切换：按下数字键 1~9
 fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
     if slot < 9 {
         let key = format!("key.hotbar.{}", slot + 1);
@@ -143,7 +134,7 @@ fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
     }
 }
 
-// 自动换工具：按住攻击键挖掘时，自动切到对当前方块挖掘速度最快的快捷栏物品
+// 自动换工具：按住攻击键挖掘时，切到对当前方块挖掘速度最快的快捷栏物品
 fn auto_tool(host: &mut dyn ClientHost) {
     let attack_down = host
         .mapping("key.attack")
@@ -208,10 +199,6 @@ fn auto_tool(host: &mut dyn ClientHost) {
     }
 }
 
-// 以后加“自动换武器”：准星对着敌对生物时，遍历快捷栏挑攻击伤害最高的物品并 switch_hotbar
-// 以后加“自动放方块/火把/吃东西”：同理复用 switch_hotbar
-
-// 每 tick 扫描一层，避免卡顿
 fn scan_layer(host: &dyn ClientHost, me: [f64; 3]) {
     let (layer, wanted) = {
         let mut s = state();
@@ -234,7 +221,6 @@ fn scan_layer(host: &dyn ClientHost, me: [f64; 3]) {
     state().layers[layer] = found;
 }
 
-// 只处理敌对生物，不含玩家
 fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
     let Some(list) = host.level(host.dimension()).and_then(|l| l.all_entities(host)) else {
         return;
@@ -259,11 +245,7 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
         let better = match best {
             None => true,
             Some((_, d, h)) => {
-                if low_hp_first {
-                    hp < h
-                } else {
-                    dist < d
-                }
+                if low_hp_first { hp < h } else { dist < d }
             }
         };
         if better {
@@ -279,7 +261,6 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-// 准星对着距离内的敌对生物时才出手，不自动转视角
 fn can_attack(host: &dyn ClientHost, me: [f64; 3], range: f64) -> bool {
     let Some(CrosshairTarget::Entity { entity, .. }) = host.crosshair_target() else {
         return false;
@@ -300,19 +281,12 @@ fn push_box(lines: &mut Vec<WorldLine>, min: [f64; 3], size: [f64; 3], color: u3
     for i in 0..8 {
         for bit in [1, 2, 4] {
             if i & bit == 0 {
-                lines.push(WorldLine::new(
-                    corner(i),
-                    corner(i | bit),
-                    color,
-                    1.5,
-                    WorldDepth::ThroughWalls,
-                ));
+                lines.push(WorldLine::new(corner(i), corner(i | bit), color, 1.5, WorldDepth::ThroughWalls));
             }
         }
     }
 }
 
-// 第 0 行是菜单按钮，其余是开关与选项
 fn click(host: &dyn ClientHost, p: [f32; 2]) -> bool {
     if !host.playing() || screen_up(host) {
         return false;
@@ -329,10 +303,7 @@ fn click(host: &dyn ClientHost, p: [f32; 2]) -> bool {
     }
     state().last_click = now;
     match item {
-        None => {
-            let mut s = state();
-            s.open = !s.open;
-        }
+        None => state().open = !state().open,
         Some(8) => pick_block(host),
         Some(i) => {
             let mut s = state();
@@ -366,22 +337,18 @@ impl Hooks for MyClient {
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _e: &mut ClientTickPreEvent) {
         if host.consume_click(ID, "menu") && host.playing() {
-            let mut s = state();
-            s.open = !s.open;
+            state().open = !state().open;
         }
         if !host.playing() {
-            let mut s = state();
-            s.open = false;
-            s.sprinting = false;
+            state().open = false;
+            state().sprinting = false;
             return;
         }
-        // 读取配置（只读一次）
         if !state().loaded {
-            let saved = host.setting(ID, "state");
-            let mut s = state();
-            if let Some(text) = saved {
+            if let Some(text) = host.setting(ID, "state") {
                 let v: Vec<&str> = text.split(';').collect();
                 if v.len() == 5 {
+                    let mut s = state();
                     for (i, c) in v[0].chars().take(MODULES.len()).enumerate() {
                         s.on[i] = c == '1';
                     }
@@ -391,9 +358,8 @@ impl Hooks for MyClient {
                     s.block = v[4].to_string();
                 }
             }
-            s.loaded = true;
+            state().loaded = true;
         }
-        // 保存配置
         let save = {
             let mut s = state();
             let dirty = s.dirty;
@@ -433,7 +399,6 @@ impl Hooks for MyClient {
             }
         }
 
-        // 自动疾跑：按住前进时按下疾跑键
         let forward = host.mapping_physical_down("key.forward").ok().flatten().unwrap_or(false);
         let want = state().on[SPRINT] && forward && !screen_up(host);
         let owned = state().sprinting;
@@ -495,11 +460,7 @@ impl Hooks for MyClient {
             for i in 0..ITEMS {
                 let [x, y] = item_pos(i);
                 let text = label(&state(), i);
-                let color = if i < MODULES.len() && on[i] {
-                    0xFF55FF55
-                } else {
-                    0xFFCCCCCC
-                };
+                let color = if i < MODULES.len() && on[i] { 0xFF55FF55 } else { 0xFFCCCCCC };
                 event.batch.fill([x, y, MENU_W, ROW_H - 2.0], 0xA0000000);
                 event.batch.text(&text, [x + 4.0, y + 4.0], color, false);
             }
