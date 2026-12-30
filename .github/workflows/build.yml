@@ -9,6 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
       - uses: actions/checkout@v4
 
@@ -21,44 +22,22 @@ jobs:
       - name: Add rust-src
         run: rustup component add rust-src
 
-      - name: Fetch NCLR SDK / Horizon source
+      - name: Fetch Horizon SDK api-source
         run: |
           set -e
-          # 1) 优先自动从 NCLR SDK 页面找 zip 下载
-          curl -fsSL https://nclauncher.top/docs/sdk/ -o /tmp/sdk.html || true
-          ZIP_URL=$(grep -oE 'https?://[^"'\''<> )]+\.zip' /tmp/sdk.html | head -n1 || true)
-          echo "ZIP_URL=$ZIP_URL"
-          if [ -n "$ZIP_URL" ]; then
-            curl -fL "$ZIP_URL" -o /tmp/nclr-sdk.zip
-            mkdir -p /tmp/nclr-sdk
-            unzip -q /tmp/nclr-sdk.zip -d /tmp/nclr-sdk
-            SDK_DIR=$(find /tmp/nclr-sdk -maxdepth 3 -type d -name sdk-tree | head -n1 || true)
-            if [ -z "$SDK_DIR" ]; then
-              SDK_DIR=$(find /tmp/nclr-sdk -maxdepth 3 -type d -name crates -printf '%h\n' | head -n1 || true)
-            fi
-            echo "SDK_DIR=$SDK_DIR"
-            mkdir -p sdk-tree
-            cp -r "$SDK_DIR"/* sdk-tree/
-          else
-            # 2) 回退：直接拉 Horizon 对应 commit
-            git clone --filter=blob:none --no-checkout https://github.com/horizon-rust/horizon.git horizon-src
-            git -C horizon-src fetch origin 2da1c007d805b4090fc10812762944a3d1a59667
-            git -C horizon-src checkout 2da1c007d805b4090fc10812762944a3d1a59667
-            mkdir -p sdk-tree
-            cp -r horizon-src/crates sdk-tree/
-            [ -d horizon-src/std ] && cp -r horizon-src/std sdk-tree/ || true
-            [ -d horizon-src/.cargo ] && cp -r horizon-src/.cargo sdk-tree/ || true
-          fi
-          ls sdk-tree/crates/horizon-mod-api
-
-      - name: Place mod into sdk-tree/mods/myclient
-        run: |
-          mkdir -p sdk-tree/mods/myclient
-          cp Cargo.toml horizon-mod.toml sdk-tree/mods/myclient/
-          cp -r src sdk-tree/mods/myclient/
+          SDK_SHA="2da1c007d805b4090fc10812762944a3d1a59667"
+          SDK_URL="https://github.com/arismoko/horizon/releases/download/sdk-${SDK_SHA}/api-source.tar.xz"
+          
+          mkdir -p .horizon/sdk/api
+          echo "Downloading SDK from: $SDK_URL"
+          curl -fL "$SDK_URL" -o /tmp/api-source.tar.xz
+          
+          tar -xf /tmp/api-source.tar.xz -C .horizon/sdk/api --strip-components=1
+          
+          echo "Verifying SDK crate exists:"
+          ls -la .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
 
       - name: Build WASM
-        working-directory: sdk-tree/mods/myclient
         run: cargo build --target wasm32-unknown-unknown --release
 
       - name: Pack .hmod
@@ -68,7 +47,7 @@ jobs:
           mkdir -p "$OUT"
           cp horizon-mod.toml Cargo.toml "$OUT/"
           cp -r src "$OUT/"
-          cp sdk-tree/target/wasm32-unknown-unknown/release/*.wasm "$OUT/mod.wasm"
+          cp target/wasm32-unknown-unknown/release/*.wasm "$OUT/mod.wasm"
           (cd "$OUT" && zip -r "$RUNNER_TEMP/hmod/${MOD_ID}.hmod" .)
 
       - name: Upload .hmod
