@@ -1,10 +1,9 @@
 use std::sync::{Mutex, MutexGuard};
 use mod_api::{
-    ClientHost, ClientTickPreEvent, CrosshairTarget, EntityShadowsEvent, Flow, RenderLevelStage,
-    RenderLevelStageEvent, RenderWeatherEvent, TickWeatherEffectsEvent, ViewBobbingEvent,
+    ClientHost, ClientTickPreEvent, CrosshairTarget, Flow, RenderLevelStage,
+    RenderLevelStageEvent, RenderWeatherEvent, TickWeatherEffectsEvent,
     WorldDepth, WorldLine, GuiRenderPostEvent, Hooks, KeyRegistration,
     MouseButtonPreEvent, Registrar, RegistrationContext, ScreenRenderPostEvent, SettingSpec,
-    TouchInputEvent,
 };
 
 const ID: &str = "myclient";
@@ -126,15 +125,7 @@ fn pick_block(host: &dyn ClientHost) {
     }
 }
 
-// 通用快捷栏切换：按下数字键 1~9
-fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
-    if slot < 9 {
-        let key = format!("key.hotbar.{}", slot + 1);
-        let _ = host.click_mapping(&key);
-    }
-}
-
-// 自动换工具：按住攻击键挖掘时，切到对当前方块挖掘速度最快的快捷栏物品
+// 自动换工具：按住攻击键挖掘时，切换到对当前方块挖掘速度最快的快捷栏物品
 fn auto_tool(host: &mut dyn ClientHost) {
     let attack_down = host
         .mapping("key.attack")
@@ -167,11 +158,12 @@ fn auto_tool(host: &mut dyn ClientHost) {
     let Some(player) = host.local_player() else {
         return;
     };
-    let current = player.player_selected_slot(host) as usize;
-    let Some(inv) = player.local_inventory(host) else {
+    // 修正：PlayerRef 上读取当前槽位的方法叫 selected_slot
+    let current = player.selected_slot(host) as usize;
+    // 修正：PlayerRef 上读取背包的方法叫 inventory
+    let Some(inv) = player.inventory(host) else {
         return;
     };
-    let items = host.items();
 
     let mut best_slot = current;
     let mut best_speed = 1.0_f32;
@@ -183,7 +175,8 @@ fn auto_tool(host: &mut dyn ClientHost) {
         if stack.count == 0 {
             continue;
         }
-        let speed = items.mining_speed(Some(&stack), block_name);
+        // 修正：不使用不存在的 host.items()，直接调用 ClientHost 上的 mining_speed
+        let speed = host.mining_speed(&stack, block_name);
         if speed > best_speed {
             best_speed = speed;
             best_slot = slot;
@@ -196,6 +189,13 @@ fn auto_tool(host: &mut dyn ClientHost) {
             switch_hotbar(host, best_slot);
             state().last_tool_switch = now;
         }
+    }
+}
+
+fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
+    if slot < 9 {
+        let key = format!("key.hotbar.{}", slot + 1);
+        let _ = host.click_mapping(&key);
     }
 }
 
@@ -245,7 +245,11 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
         let better = match best {
             None => true,
             Some((_, d, h)) => {
-                if low_hp_first { hp < h } else { dist < d }
+                if low_hp_first {
+                    hp < h
+                } else {
+                    dist < d
+                }
             }
         };
         if better {
@@ -501,28 +505,8 @@ impl Hooks for MyClient {
         if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn entity_shadows(&self, _host: &dyn ClientHost, _e: &mut EntityShadowsEvent) -> Flow {
-        if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
-    }
-
-    fn view_bobbing(&self, _host: &dyn ClientHost, event: &mut ViewBobbingEvent) {
-        if state().on[PERF] {
-            event.bob_view = false;
-            event.strength = 0.0;
-        }
-    }
-
     fn screen_render_post(&self, host: &dyn ClientHost, _e: &mut ScreenRenderPostEvent<'_>) {
         state().screen_seen = host.millis();
-    }
-
-    fn touch_input(&self, host: &mut dyn ClientHost, event: &mut TouchInputEvent) -> Flow {
-        if event.cancelled || event.phase != 0 {
-            return Flow::Continue;
-        }
-        let size = state().size;
-        let p = [event.point[0] * size[0], event.point[1] * size[1]];
-        if click(host, p) { Flow::Cancel } else { Flow::Continue }
     }
 
     fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut MouseButtonPreEvent) -> Flow {
