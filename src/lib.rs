@@ -263,7 +263,7 @@ fn auto_tool(host: &mut dyn ClientHost) {
         let Some(stack) = inv.get(slot) else {
             continue;
         };
-        if stack.count == 0 {
+        if stack.count() == 0 {
             continue;
         }
         let dbg = format!("{:?}", stack);
