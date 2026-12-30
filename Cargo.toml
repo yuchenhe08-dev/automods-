@@ -4,7 +4,10 @@ version = "1.0.0"
 edition = "2021"
 
 [package.metadata.horizon]
-sdk = "58cf8f9c35b355199727627d07ae34a4e2846d67"
+# 优先使用 NCLR 套件锁定的 sdk-tree 提交
+sdk = "5469c747"
+# 如果上述构建在镜像中不存在，可尝试换成下面这个
+# sdk = "58cf8f9c35b355199727627d07ae34a4e2846d67"
 
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
