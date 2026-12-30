@@ -1,4 +1,4 @@
-name: Build MyClient WASM Mod
+name: Build MyClient WASM Mod (SDK 2da1c007)
 
 on:
   push:
@@ -21,20 +21,28 @@ jobs:
       - name: Add rust-src
         run: rustup component add rust-src
 
-      - name: Fetch SDK api-source
+      - name: Fetch SDK 2da1c007
         run: |
           set -e
-          SDK_ID="ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+          SDK_SHA="2da1c007d805b4090fc10812762944a3d1a59667"
           mkdir -p .horizon/sdk/api
-          for BASE in "https://github.com/horizon-rust/horizon/releases/download" \
-                      "https://github.com/arismoko/horizon/releases/download"; do
-            URL="${BASE}/sdk-${SDK_ID}/api-source.tar.xz"
-            echo "Trying: $URL"
-            if curl -fL "$URL" -o /tmp/api-source.tar.xz; then
-              tar -xf /tmp/api-source.tar.xz -C .horizon/sdk/api --strip-components=1
-              break
+
+          # 先尝试 release 的 api-source
+          if curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/sdk-${SDK_SHA}/api-source.tar.xz" -o /tmp/api-source.tar.xz; then
+            tar -xf /tmp/api-source.tar.xz -C .horizon/sdk/api --strip-components=1
+          else
+            echo "Release api-source 不存在，尝试 git checkout $SDK_SHA"
+            rm -rf /tmp/horizon-src
+            if ! git clone --filter=blob:none --no-checkout https://github.com/horizon-rust/horizon.git /tmp/horizon-src; then
+              git clone --filter=blob:none --no-checkout https://github.com/arismoko/horizon.git /tmp/horizon-src
             fi
-          done
+            git -C /tmp/horizon-src fetch origin "$SDK_SHA"
+            git -C /tmp/horizon-src checkout "$SDK_SHA"
+            cp -r /tmp/horizon-src/crates .horizon/sdk/api/
+            [ -f /tmp/horizon-src/Cargo.toml ] && cp /tmp/horizon-src/Cargo.toml .horizon/sdk/api/
+            [ -f /tmp/horizon-src/Cargo.lock ] && cp /tmp/horizon-src/Cargo.lock .horizon/sdk/api/
+          fi
+
           ls -la .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
 
       - name: Install cargo-horizon-mod
@@ -43,43 +51,22 @@ jobs:
       - name: Build WASM .hmod
         run: cargo horizon-mod build --wasm
 
-      - name: Verify and normalize .hmod
+      - name: Find built .hmod
+        id: find_hmod
         run: |
           set -e
-          SRCS=$(find target/horizon-mod -name "*.hmod" | head -n1)
-          if [ -z "$SRCS" ]; then
-            echo "No .hmod produced"
+          HMOD=$(find target/horizon-mod -name "*.hmod" | head -n 1)
+          if [ -z "$HMOD" ]; then
+            echo "No .hmod found"
+            find target -maxdepth 4
             exit 1
           fi
-
-          rm -rf /tmp/check /tmp/repack
-          mkdir -p /tmp/check /tmp/repack
-          unzip -q "$SRCS" -d /tmp/check
-
-          if [ -f /tmp/check/horizon-mod.toml ]; then
-            cp "$SRCS" /tmp/myclient.hmod
-          else
-            TOML=$(find /tmp/check -name "horizon-mod.toml" | head -n1)
-            WASM=$(find /tmp/check -name "*.wasm" | head -n1)
-            if [ -z "$TOML" ] || [ -z "$WASM" ]; then
-              echo "Archive invalid:"
-              find /tmp/check -maxdepth 3
-              exit 1
-            fi
-            cp "$TOML" /tmp/repack/horizon-mod.toml
-            cp "$WASM" /tmp/repack/mod.wasm
-            ICON=$(find /tmp/check -name "icon.png" | head -n1 || true)
-            [ -n "$ICON" ] && cp "$ICON" /tmp/repack/icon.png || true
-            rm -f /tmp/myclient.hmod
-            (cd /tmp/repack && zip -r /tmp/myclient.hmod .)
-          fi
-
-          echo "=== Final .hmod contents ==="
-          unzip -l /tmp/myclient.hmod
+          echo "hmod=$HMOD" >> "$GITHUB_OUTPUT"
+          unzip -l "$HMOD"
 
       - name: Upload .hmod
         uses: actions/upload-artifact@v4
         with:
-          name: myclient-hmod-artifact
-          path: /tmp/myclient.hmod
+          name: myclient-hmod
+          path: ${{ steps.find_hmod.outputs.hmod }}
           if-no-files-found: error
