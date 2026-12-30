@@ -1,4 +1,4 @@
-name: Build MyClient WASM Mod (SDK 2da1c007)
+name: Build MyClient WASM Mod
 
 on:
   push:
@@ -21,52 +21,98 @@ jobs:
       - name: Add rust-src
         run: rustup component add rust-src
 
-      - name: Fetch SDK 2da1c007
+      - name: Download and extract NCLR SDK
         run: |
           set -e
-          SDK_SHA="2da1c007d805b4090fc10812762944a3d1a59667"
-          mkdir -p .horizon/sdk/api
+          rm -rf /tmp/sdk-unzip /tmp/sdk.zip
+          mkdir -p /tmp/sdk-unzip
 
-          # 先尝试 release 的 api-source
-          if curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/sdk-${SDK_SHA}/api-source.tar.xz" -o /tmp/api-source.tar.xz; then
-            tar -xf /tmp/api-source.tar.xz -C .horizon/sdk/api --strip-components=1
-          else
-            echo "Release api-source 不存在，尝试 git checkout $SDK_SHA"
-            rm -rf /tmp/horizon-src
-            if ! git clone --filter=blob:none --no-checkout https://github.com/horizon-rust/horizon.git /tmp/horizon-src; then
-              git clone --filter=blob:none --no-checkout https://github.com/arismoko/horizon.git /tmp/horizon-src
-            fi
-            git -C /tmp/horizon-src fetch origin "$SDK_SHA"
-            git -C /tmp/horizon-src checkout "$SDK_SHA"
-            cp -r /tmp/horizon-src/crates .horizon/sdk/api/
-            [ -f /tmp/horizon-src/Cargo.toml ] && cp /tmp/horizon-src/Cargo.toml .horizon/sdk/api/
-            [ -f /tmp/horizon-src/Cargo.lock ] && cp /tmp/horizon-src/Cargo.lock .horizon/sdk/api/
+          curl -fL "https://github.com/NativeCraftLauncherRust/NCLR/releases/download/sdk-abi1-preview.1/nclr-sdk-abi1-preview.1.zip" -o /tmp/sdk.zip
+          unzip -q /tmp/sdk.zip -d /tmp/sdk-unzip
+
+          echo "=== zip top level ==="
+          ls /tmp/sdk-unzip
+
+          SDK_TREE=$(find /tmp/sdk-unzip -maxdepth 4 -type d -name "sdk-tree" | head -n 1 || true)
+          if [ -z "$SDK_TREE" ]; then
+            CRATE=$(find /tmp/sdk-unzip -maxdepth 5 -type d -path "*/crates/horizon-mod-api" | head -n 1 || true)
+            [ -n "$CRATE" ] && SDK_TREE=$(dirname "$(dirname "$CRATE")")
           fi
-
-          ls -la .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
-
-      - name: Install cargo-horizon-mod
-        run: cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
-
-      - name: Build WASM .hmod
-        run: cargo horizon-mod build --wasm
-
-      - name: Find built .hmod
-        id: find_hmod
-        run: |
-          set -e
-          HMOD=$(find target/horizon-mod -name "*.hmod" | head -n 1)
-          if [ -z "$HMOD" ]; then
-            echo "No .hmod found"
-            find target -maxdepth 4
+          if [ -z "$SDK_TREE" ]; then
+            echo "Cannot find sdk-tree"
+            find /tmp/sdk-unzip -maxdepth 4
             exit 1
           fi
-          echo "hmod=$HMOD" >> "$GITHUB_OUTPUT"
-          unzip -l "$HMOD"
+          echo "SDK_TREE=$SDK_TREE" >> "$GITHUB_ENV"
+          echo "Found SDK_TREE=$SDK_TREE"
+
+          # 把当前模组放进 sdk-tree/mods/myclient
+          mkdir -p "$SDK_TREE/mods/myclient"
+          cp Cargo.toml horizon-mod.toml "$SDK_TREE/mods/myclient/"
+          rm -rf "$SDK_TREE/mods/myclient/src"
+          cp -r src "$SDK_TREE/mods/myclient/"
+
+          # 自动把依赖路径修正为云端实际 SDK 路径
+          sed -i "s|horizon-mod-api = { path = .* }|horizon-mod-api = { path = \"$SDK_TREE/crates/horizon-mod-api\" }|" "$SDK_TREE/mods/myclient/Cargo.toml"
+
+      - name: Build cargo-horizon-mod from SDK
+        run: |
+          set -e
+          cd "$SDK_TREE"
+          cargo build --manifest-path Cargo.toml -p cargo-horizon-mod --profile fast --locked \
+            || cargo build --manifest-path Cargo.toml -p cargo-horizon-mod
+          find target -maxdepth 3 -name "cargo-horizon-mod" -type f
+
+      - name: Build WASM .hmod
+        run: |
+          set -e
+          cd "$SDK_TREE/mods/myclient"
+          TOOL=$(find "$SDK_TREE/target" -maxdepth 3 -name "cargo-horizon-mod" -type f | head -n 1 || true)
+          if [ -n "$TOOL" ]; then
+            echo "Using tool: $TOOL"
+            "$TOOL" build --wasm
+          else
+            echo "Fallback cargo build"
+            cargo build --target wasm32-unknown-unknown --release
+          fi
+
+      - name: Pack flat .hmod
+        run: |
+          set -e
+          HMOD=$(find "$SDK_TREE" -name "*.hmod" | head -n 1 || true)
+          if [ -z "$HMOD" ]; then
+            WASM=$(find "$SDK_TREE/mods/myclient/target" -name "*.wasm" | head -n 1 || true)
+            if [ -z "$WASM" ]; then
+              echo "No wasm found"
+              find "$SDK_TREE" -name "*.wasm"
+              exit 1
+            fi
+            rm -rf /tmp/hmod-flat && mkdir -p /tmp/hmod-flat
+            cp horizon-mod.toml /tmp/hmod-flat/
+            cp "$WASM" /tmp/hmod-flat/mod.wasm
+            (cd /tmp/hmod-flat && zip -r /tmp/myclient.hmod .)
+            HMOD=/tmp/myclient.hmod
+          else
+            rm -rf /tmp/check /tmp/flat && mkdir -p /tmp/check /tmp/flat
+            unzip -q "$HMOD" -d /tmp/check
+            if [ ! -f /tmp/check/horizon-mod.toml ]; then
+              TOML=$(find /tmp/check -name "horizon-mod.toml" | head -n 1)
+              WASM=$(find /tmp/check -name "*.wasm" | head -n 1)
+              cp "$TOML" /tmp/flat/horizon-mod.toml
+              cp "$WASM" /tmp/flat/mod.wasm
+              rm -f /tmp/myclient.hmod
+              (cd /tmp/flat && zip -r /tmp/myclient.hmod .)
+              HMOD=/tmp/myclient.hmod
+            fi
+          fi
+          mkdir -p out
+          cp "$HMOD" out/myclient.hmod
+          echo "=== Final .hmod ==="
+          unzip -l out/myclient.hmod
 
       - name: Upload .hmod
         uses: actions/upload-artifact@v4
         with:
-          name: myclient-hmod
-          path: ${{ steps.find_hmod.outputs.hmod }}
+          name: myclient-artifact
+          path: out/myclient.hmod
           if-no-files-found: error
