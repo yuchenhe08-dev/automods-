@@ -1,4 +1,4 @@
-name: Build NCLR WASM Mod (Auto SDK)
+name: Build NCLR WASM Mod
 
 on:
   push:
@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+
     steps:
       - uses: actions/checkout@v4
 
@@ -23,11 +25,10 @@ jobs:
       - name: Install cargo-horizon-mod
         run: cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
 
-      - name: Build WASM .hmod (SDK auto-fetched)
-        run: |
-          # 关键步骤：cargo horizon-mod 会自动将对应版本的SDK
-          # 下载到 .horizon/sdk/ 目录，无需手动干预
-          cargo horizon-mod build --wasm
+      - name: Build WASM .hmod (SDK via mirror)
+        env:
+          HORIZON_SDK_BASE: https://horizon-mirror.nikitagrimm.de
+        run: cargo horizon-mod build --wasm
 
       - name: Upload .hmod
         uses: actions/upload-artifact@v4
