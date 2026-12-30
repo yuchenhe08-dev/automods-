@@ -20,6 +20,7 @@ const BLOCKS: usize = 5;
 const ATTACK: usize = 6;
 const AUTOTOOL: usize = 7;
 
+// 8 个模块开关 + 4 个按钮：8=选方块，9=优先，10=距离，11=冷却
 const ITEMS: usize = 12;
 const PER_COL: usize = 6;
 const RANGES: [f64; 3] = [2.0, 2.5, 3.0];
@@ -57,6 +58,7 @@ struct State {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
+    // 默认开启信息显示、自动换工具
     on: [true, false, false, false, false, false, false, true],
     low_hp_first: false,
     range: 2,
@@ -125,8 +127,96 @@ fn pick_block(host: &dyn ClientHost) {
     }
 }
 
-// 自动换工具：按住攻击键挖掘时，切换到对当前方块挖掘速度最快的快捷栏物品
+// 根据方块名称判断推荐工具类型
+fn required_tool(block: &str) -> &'static str {
+    let b = block.to_lowercase();
+    if b.contains("log")
+        || b.contains("wood")
+        || b.contains("plank")
+        || b.contains("stem")
+        || b.contains("bamboo")
+        || b.contains("chest")
+        || b.contains("table")
+        || b.contains("fence")
+        || b.contains("door")
+    {
+        "axe"
+    } else if b.contains("dirt")
+        || b.contains("grass_block")
+        || b.contains("sand")
+        || b.contains("gravel")
+        || b.contains("clay")
+        || b.contains("snow")
+        || b.contains("soul_sand")
+        || b.contains("mud")
+    {
+        "shovel"
+    } else if b.contains("leaves")
+        || b.contains("hay")
+        || b.contains("wool")
+        || b.contains("web")
+        || b.contains("wheat")
+        || b.contains("crop")
+    {
+        "hoe"
+    } else {
+        "pickaxe"
+    }
+}
+
+// 从 ItemStack 的 Debug 信息里估算工具类型与材质速度
+fn item_tool_score(dbg: &str, want: &str) -> f32 {
+    let d = dbg.to_lowercase();
+    let has = |name: &str| d.contains(name);
+
+    let is_pick = has("pickaxe");
+    let is_axe = has("axe") && !is_pick;
+    let is_shovel = has("shovel") || has("spade");
+    let is_hoe = has("hoe");
+    let is_sword = has("sword");
+
+    let matches = match want {
+        "pickaxe" => is_pick,
+        "axe" => is_axe,
+        "shovel" => is_shovel,
+        "hoe" => is_hoe || is_sword,
+        _ => false,
+    };
+    if !matches {
+        return 0.0;
+    }
+
+    // Minecraft 原版挖掘速度大致排序
+    if has("gold") || has("golden") {
+        12.0
+    } else if has("netherite") {
+        9.0
+    } else if has("diamond") {
+        8.0
+    } else if has("iron") {
+        6.0
+    } else if has("stone") {
+        4.0
+    } else if has("wood") || has("wooden") {
+        2.0
+    } else {
+        3.0
+    }
+}
+
+fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
+    if slot < 9 {
+        let key = format!("key.hotbar.{}", slot + 1);
+        let _ = host.click_mapping(&key);
+    }
+}
+
+// 自动换工具：按住攻击键挖掘时，切换到最合适的快捷栏工具
 fn auto_tool(host: &mut dyn ClientHost) {
+    if screen_up(host) {
+        return;
+    }
+
     let attack_down = host
         .mapping("key.attack")
         .ok()
@@ -153,49 +243,43 @@ fn auto_tool(host: &mut dyn ClientHost) {
     let Some(block_id) = host.block_state_string(block_state) else {
         return;
     };
-    let block_name = block_id.split('[').next().unwrap_or(&block_id);
+    let block_name = block_id.split('[').next().unwrap_or(&block_id).to_string();
+    let want = required_tool(&block_name);
 
     let Some(player) = host.local_player() else {
         return;
     };
-    // 修正：PlayerRef 上读取当前槽位的方法叫 selected_slot
-    let current = player.selected_slot(host) as usize;
-    // 修正：PlayerRef 上读取背包的方法叫 inventory
+    // selected_slot 返回 Option<usize>
+    let current = player.selected_slot(host).unwrap_or(0);
+    // inventory 返回 Vec<ItemStack>
     let Some(inv) = player.inventory(host) else {
         return;
     };
 
     let mut best_slot = current;
-    let mut best_speed = 1.0_f32;
+    let mut best_score = 0.0_f32;
 
     for slot in 0..9 {
-        let Some(stack) = inv.slot(host, slot) else {
+        let Some(stack) = inv.get(slot) else {
             continue;
         };
         if stack.count == 0 {
             continue;
         }
-        // 修正：不使用不存在的 host.items()，直接调用 ClientHost 上的 mining_speed
-        let speed = host.mining_speed(&stack, block_name);
-        if speed > best_speed {
-            best_speed = speed;
+        let dbg = format!("{:?}", stack);
+        let score = item_tool_score(&dbg, want);
+        if score > best_score {
+            best_score = score;
             best_slot = slot;
         }
     }
 
-    if best_slot != current {
+    if best_score > 0.0 && best_slot != current {
         let now = host.millis();
         if now.saturating_sub(state().last_tool_switch) >= 200 {
             switch_hotbar(host, best_slot);
             state().last_tool_switch = now;
         }
-    }
-}
-
-fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
-    if slot < 9 {
-        let key = format!("key.hotbar.{}", slot + 1);
-        let _ = host.click_mapping(&key);
     }
 }
 
