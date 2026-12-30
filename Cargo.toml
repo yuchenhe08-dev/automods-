@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 
 [package.metadata.horizon]
-sdk = "nightly-2026-12-30"
+sdk = "58cf8f9c35b355199727627d07ae34a4e2846d67"
 
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
