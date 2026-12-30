@@ -37,7 +37,6 @@ const PLAYER_ESP: usize = 8;
 const AUTOWEAPON: usize = 9;
 const LOWHP_WARN: usize = 10;
 
-// 模块之后 6 项：0=选方块, 1=优先, 2=距离, 3=冷却, 4=上一页, 5=下一页
 const TOTAL_ITEMS: usize = MOD_COUNT + 6;
 const PER_COL: usize = 6;
 const PER_PAGE: usize = PER_COL * 2;
@@ -276,7 +275,8 @@ fn item_weapon_score(dbg: &str) -> f32 {
 
 fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
     if slot < 9 {
-        let _ = host.select_hotbar_slot(slot as u8);
+        let key = format!("key.hotbar.{}", slot + 1);
+        let _ = host.click_mapping(&key);
     }
 }
 
