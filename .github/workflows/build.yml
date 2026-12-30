@@ -26,7 +26,6 @@ jobs:
           set -e
           SDK_ID="ee172b7b26ebc080a62d0914363e5e3c4de68c84"
           mkdir -p .horizon/sdk/api
-          # 优先官方仓库，失败则用 arismoko 镜像
           for BASE in "https://github.com/horizon-rust/horizon/releases/download" \
                       "https://github.com/arismoko/horizon/releases/download"; do
             URL="${BASE}/sdk-${SDK_ID}/api-source.tar.xz"
@@ -44,9 +43,43 @@ jobs:
       - name: Build WASM .hmod
         run: cargo horizon-mod build --wasm
 
+      - name: Verify and normalize .hmod
+        run: |
+          set -e
+          SRCS=$(find target/horizon-mod -name "*.hmod" | head -n1)
+          if [ -z "$SRCS" ]; then
+            echo "No .hmod produced"
+            exit 1
+          fi
+
+          rm -rf /tmp/check /tmp/repack
+          mkdir -p /tmp/check /tmp/repack
+          unzip -q "$SRCS" -d /tmp/check
+
+          if [ -f /tmp/check/horizon-mod.toml ]; then
+            cp "$SRCS" /tmp/myclient.hmod
+          else
+            TOML=$(find /tmp/check -name "horizon-mod.toml" | head -n1)
+            WASM=$(find /tmp/check -name "*.wasm" | head -n1)
+            if [ -z "$TOML" ] || [ -z "$WASM" ]; then
+              echo "Archive invalid:"
+              find /tmp/check -maxdepth 3
+              exit 1
+            fi
+            cp "$TOML" /tmp/repack/horizon-mod.toml
+            cp "$WASM" /tmp/repack/mod.wasm
+            ICON=$(find /tmp/check -name "icon.png" | head -n1 || true)
+            [ -n "$ICON" ] && cp "$ICON" /tmp/repack/icon.png || true
+            rm -f /tmp/myclient.hmod
+            (cd /tmp/repack && zip -r /tmp/myclient.hmod .)
+          fi
+
+          echo "=== Final .hmod contents ==="
+          unzip -l /tmp/myclient.hmod
+
       - name: Upload .hmod
         uses: actions/upload-artifact@v4
         with:
-          name: myclient-wasm-hmod
-          path: "target/horizon-mod/*.hmod"
+          name: myclient-hmod-artifact
+          path: /tmp/myclient.hmod
           if-no-files-found: error
