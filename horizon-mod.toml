@@ -1,0 +1,10 @@
+id = "autotool"
+name = "AutoTool"
+version = "1.0.0"
+api = "0.2"
+capabilities = ["registries"]
+side = "client"
+
+description = "自动切换到当前方块最优挖掘工具"
+authors = ["YourName"]
+license = "MIT"
