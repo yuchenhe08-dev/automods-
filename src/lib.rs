@@ -8,18 +8,10 @@ use mod_api::{
 };
 
 const ID: &str = "myclient";
-// 模块注册表：加新功能时在这里加名字
 const MODULES: [&str; 8] = [
-    "信息显示",
-    "坐标显示",
-    "自动疾跑",
-    "性能优化",
-    "怪物方框",
-    "方块高亮",
-    "自动打怪",
-    "自动换工具",
+    "信息显示", "坐标显示", "自动疾跑", "性能优化",
+    "怪物方框", "方块高亮", "自动打怪", "自动换工具",
 ];
-
 const HUD: usize = 0;
 const COORDS: usize = 1;
 const SPRINT: usize = 2;
@@ -29,7 +21,6 @@ const BLOCKS: usize = 5;
 const ATTACK: usize = 6;
 const AUTOTOOL: usize = 7;
 
-// 菜单总项数：8 个模块开关 + 4 个选项按钮 = 12
 const ITEMS: usize = 12;
 const PER_COL: usize = 6;
 const RANGES: [f64; 3] = [2.0, 2.5, 3.0];
@@ -53,7 +44,6 @@ struct State {
     mobs: Vec<[f64; 3]>,
     target: Option<([f64; 3], f64, f64)>,
     last_attack: u64,
-    last_tool_slot: Option<usize>,
     last_tool_switch: u64,
     open: bool,
     loaded: bool,
@@ -68,7 +58,6 @@ struct State {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    // 最后一位是自动换工具；想默认开就改成 true
     on: [true, false, false, false, false, false, false, true],
     low_hp_first: false,
     range: 2,
@@ -79,7 +68,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     mobs: Vec::new(),
     target: None,
     last_attack: 0,
-    last_tool_slot: None,
     last_tool_switch: 0,
     open: false,
     loaded: false,
@@ -123,9 +111,7 @@ fn inside(p: [f32; 2], at: [f32; 2]) -> bool {
 
 fn block_name(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
     let level = host.level(host.dimension())?;
-    let text = level
-        .block_state(host, pos)
-        .and_then(|st| host.block_state_string(st))?;
+    let text = level.block_state(host, pos).and_then(|st| host.block_state_string(st))?;
     Some(text.split('[').next().unwrap_or("").to_string())
 }
 
@@ -140,32 +126,17 @@ fn pick_block(host: &dyn ClientHost) {
     }
 }
 
-// 通用快捷栏切换：相当于按数字键 1~9
-fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
-    if slot < 9 {
-        let key = format!("key.hotbar.{}", slot + 1);
-        let _ = host.click_mapping(&key);
-    }
-}
-
-// 自动换工具：按住攻击键挖掘方块时，切换到对当前方块挖掘速度最快的快捷栏物品
+// 自动换工具：按住攻击键挖掘时，切换到对当前方块挖掘速度最快的快捷栏物品
 fn auto_tool(host: &mut dyn ClientHost) {
-    // 1. 只在按住攻击键/触屏挖掘时触发
     let attack_down = host
         .mapping("key.attack")
         .ok()
         .flatten()
-        .is_some_and(|m| m.down)
-        || host
-            .mapping_physical_down("key.attack")
-            .ok()
-            .flatten()
-            .unwrap_or(false);
+        .is_some_and(|m| m.down);
     if !attack_down {
         return;
     }
 
-    // 2. 准星必须对着方块
     let Some(CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
         return;
     };
@@ -175,28 +146,26 @@ fn auto_tool(host: &mut dyn ClientHost) {
     let Some(block_state) = level.block_state(host, [pos.x, pos.y, pos.z]) else {
         return;
     };
+
     let Some(player) = host.local_player() else {
         return;
     };
-
-    // === 下面这一段读取快捷栏/计算挖掘速度，是唯一需要按你 SDK 真实方法名核对的地方 ===
-    // 如果编译报错，在 horizon-mod-api 里搜 inventory / hotbar / selected / mining / speed
-    // 当前按最常见的接口写的：
-    let Some(inv) = player.inventory(host) else {
+    let current = player.player_selected_slot(host);
+    let Some(inv) = player.local_inventory(host) else {
         return;
     };
-    let current = inv.selected(host);
+
     let mut best_slot = current;
     let mut best_speed = 1.0_f32;
 
     for slot in 0..9 {
-        let Some(stack) = inv.stack(host, slot) else {
+        let Some(stack) = inv.slot(host, slot) else {
             continue;
         };
-        if stack.is_empty(host) {
+        if stack.count == 0 {
             continue;
         }
-        let speed = stack.mining_speed(host, block_state);
+        let speed = host.mining_speed(&stack, block_state);
         if speed > best_speed {
             best_speed = speed;
             best_slot = slot;
@@ -205,26 +174,14 @@ fn auto_tool(host: &mut dyn ClientHost) {
 
     if best_slot != current {
         let now = host.millis();
-        let should_switch = {
-            let s = state();
-            s.last_tool_slot != Some(best_slot)
-                || now.saturating_sub(s.last_tool_switch) >= 200
-        };
+        let should_switch = now.saturating_sub(state().last_tool_switch) >= 200;
         if should_switch {
-            switch_hotbar(host, best_slot);
-            let mut s = state();
-            s.last_tool_slot = Some(best_slot);
-            s.last_tool_switch = now;
+            let _ = host.select_hotbar_slot(best_slot as u8);
+            state().last_tool_switch = now;
         }
     }
 }
 
-// 以后加“自动换武器”可以照这个写：
-// 触发条件：CrosshairTarget::Entity { entity, .. } 且 entity_type_is_enemy
-// 逻辑：遍历快捷栏取攻击伤害最高的物品，再 switch_hotbar(host, best_slot)
-// 以后加“自动换方块/火把/食物”同理，把上面 inventory 遍历部分复用即可。
-
-// 每 tick 扫描一层，避免卡顿
 fn scan_layer(host: &dyn ClientHost, me: [f64; 3]) {
     let (layer, wanted) = {
         let mut s = state();
@@ -234,18 +191,12 @@ fn scan_layer(host: &dyn ClientHost, me: [f64; 3]) {
     if wanted.is_empty() {
         return;
     }
-    let base = [
-        me[0].floor() as i32,
-        me[1].floor() as i32,
-        me[2].floor() as i32,
-    ];
+    let base = [me[0].floor() as i32, me[1].floor() as i32, me[2].floor() as i32];
     let y = base[1] + layer as i32 - (LAYERS / 2) as i32;
     let mut found = Vec::new();
     for x in base[0] - RADIUS..=base[0] + RADIUS {
         for z in base[2] - RADIUS..=base[2] + RADIUS {
-            if found.len() < 16
-                && block_name(host, [x, y, z]).as_deref() == Some(wanted.as_str())
-            {
+            if found.len() < 16 && block_name(host, [x, y, z]).as_deref() == Some(wanted.as_str()) {
                 found.push([x, y, z]);
             }
         }
@@ -253,7 +204,6 @@ fn scan_layer(host: &dyn ClientHost, me: [f64; 3]) {
     state().layers[layer] = found;
 }
 
-// 只处理敌对生物，不含玩家
 fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
     let Some(list) = host.level(host.dimension()).and_then(|l| l.all_entities(host)) else {
         return;
@@ -273,21 +223,11 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
         if dist > 48.0 || mobs.len() >= 100 {
             continue;
         }
-        let hp = host
-            .living(*e)
-            .and_then(|l| l.health(host))
-            .map(|h| h as f64)
-            .unwrap_or(0.0);
+        let hp = host.living(*e).and_then(|l| l.health(host)).map(|h| h as f64).unwrap_or(0.0);
         mobs.push(p);
         let better = match best {
             None => true,
-            Some((_, d, h)) => {
-                if low_hp_first {
-                    hp < h
-                } else {
-                    dist < d
-                }
-            }
+            Some((_, d, h)) => if low_hp_first { hp < h } else { dist < d },
         };
         if better {
             best = Some((p, dist, hp));
@@ -302,7 +242,6 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-// 准星对着距离内的敌对生物时才出手，不自动转视角
 fn can_attack(host: &dyn ClientHost, me: [f64; 3], range: f64) -> bool {
     let Some(CrosshairTarget::Entity { entity, .. }) = host.crosshair_target() else {
         return false;
@@ -323,19 +262,12 @@ fn push_box(lines: &mut Vec<WorldLine>, min: [f64; 3], size: [f64; 3], color: u3
     for i in 0..8 {
         for bit in [1, 2, 4] {
             if i & bit == 0 {
-                lines.push(WorldLine::new(
-                    corner(i),
-                    corner(i | bit),
-                    color,
-                    1.5,
-                    WorldDepth::ThroughWalls,
-                ));
+                lines.push(WorldLine::new(corner(i), corner(i | bit), color, 1.5, WorldDepth::ThroughWalls));
             }
         }
     }
 }
 
-// 第 0 行是菜单按钮，其余是开关与选项
 fn click(host: &dyn ClientHost, p: [f32; 2]) -> bool {
     if !host.playing() || screen_up(host) {
         return false;
@@ -352,10 +284,7 @@ fn click(host: &dyn ClientHost, p: [f32; 2]) -> bool {
     }
     state().last_click = now;
     match item {
-        None => {
-            let mut s = state();
-            s.open = !s.open;
-        }
+        None => state().open = !state().open,
         Some(8) => pick_block(host),
         Some(i) => {
             let mut s = state();
@@ -389,22 +318,18 @@ impl Hooks for MyClient {
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _e: &mut ClientTickPreEvent) {
         if host.consume_click(ID, "menu") && host.playing() {
-            let mut s = state();
-            s.open = !s.open;
+            state().open = !state().open;
         }
         if !host.playing() {
-            let mut s = state();
-            s.open = false;
-            s.sprinting = false;
+            state().open = false;
+            state().sprinting = false;
             return;
         }
-        // 读取配置（只读一次）
         if !state().loaded {
-            let saved = host.setting(ID, "state");
-            let mut s = state();
-            if let Some(text) = saved {
+            if let Some(text) = host.setting(ID, "state") {
                 let v: Vec<&str> = text.split(';').collect();
                 if v.len() == 5 {
+                    let mut s = state();
                     for (i, c) in v[0].chars().take(MODULES.len()).enumerate() {
                         s.on[i] = c == '1';
                     }
@@ -414,19 +339,14 @@ impl Hooks for MyClient {
                     s.block = v[4].to_string();
                 }
             }
-            s.loaded = true;
+            state().loaded = true;
         }
-        // 保存配置
         let save = {
             let mut s = state();
             let dirty = s.dirty;
             s.dirty = false;
             dirty.then(|| {
-                let bits: String = s
-                    .on
-                    .iter()
-                    .map(|b| if *b { '1' } else { '0' })
-                    .collect();
+                let bits: String = s.on.iter().map(|b| if *b { '1' } else { '0' }).collect();
                 let low = u8::from(s.low_hp_first);
                 format!("{bits};{low};{};{};{}", s.range, s.cooldown, s.block)
             })
@@ -460,31 +380,17 @@ impl Hooks for MyClient {
             }
         }
 
-        // 自动疾跑
-        let forward = host
-            .mapping_physical_down("key.forward")
-            .ok()
-            .flatten()
-            .unwrap_or(false);
+        let forward = host.mapping_physical_down("key.forward").ok().flatten().unwrap_or(false);
         let want = state().on[SPRINT] && forward && !screen_up(host);
         let owned = state().sprinting;
-        let down = host
-            .mapping("key.sprint")
-            .ok()
-            .flatten()
-            .is_some_and(|m| m.down);
+        let down = host.mapping("key.sprint").ok().flatten().is_some_and(|m| m.down);
         if want && !down {
             state().sprinting = true;
             set_sprint(host, true);
         } else if !want && owned {
             state().sprinting = false;
             set_sprint(host, false);
-            if host
-                .mapping("key.sprint")
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.down)
-            {
+            if host.mapping("key.sprint").ok().flatten().is_some_and(|m| m.down) {
                 set_sprint(host, true);
             }
         }
@@ -530,21 +436,13 @@ impl Hooks for MyClient {
             }
         }
         event.batch.fill([MENU_X, MENU_Y, MENU_W, ROW_H - 2.0], 0xC0000000);
-        event
-            .batch
-            .text("MyClient 菜单", [MENU_X + 6.0, MENU_Y + 5.0], 0xFFFFFF55, false);
+        event.batch.text("MyClient 菜单", [MENU_X + 6.0, MENU_Y + 5.0], 0xFFFFFF55, false);
         if open {
             for i in 0..ITEMS {
                 let [x, y] = item_pos(i);
                 let text = label(&state(), i);
-                let color = if i < MODULES.len() && on[i] {
-                    0xFF55FF55
-                } else {
-                    0xFFCCCCCC
-                };
-                event
-                    .batch
-                    .fill([x, y, MENU_W, ROW_H - 2.0], 0xA0000000);
+                let color = if i < MODULES.len() && on[i] { 0xFF55FF55 } else { 0xFFCCCCCC };
+                event.batch.fill([x, y, MENU_W, ROW_H - 2.0], 0xA0000000);
                 event.batch.text(&text, [x + 4.0, y + 4.0], color, false);
             }
         }
@@ -561,12 +459,7 @@ impl Hooks for MyClient {
                 for p in &s.mobs {
                     let red = s.target.is_some_and(|t| t.0 == *p);
                     let color = if red { 0xFFFF3333 } else { 0xFFFFFFFF };
-                    push_box(
-                        &mut lines,
-                        [p[0] - 0.3, p[1], p[2] - 0.3],
-                        [0.6, 1.8, 0.6],
-                        color,
-                    );
+                    push_box(&mut lines, [p[0] - 0.3, p[1], p[2] - 0.3], [0.6, 1.8, 0.6], color);
                 }
             }
             if s.on[BLOCKS] {
@@ -581,36 +474,16 @@ impl Hooks for MyClient {
         }
     }
 
-    fn render_weather(
-        &self,
-        _host: &mut dyn ClientHost,
-        _e: &mut RenderWeatherEvent<'_>,
-    ) -> Flow {
-        if state().on[PERF] {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
+    fn render_weather(&self, _host: &mut dyn ClientHost, _e: &mut RenderWeatherEvent<'_>) -> Flow {
+        if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn tick_weather_effects(
-        &self,
-        _host: &mut dyn ClientHost,
-        _e: &mut TickWeatherEffectsEvent<'_>,
-    ) -> Flow {
-        if state().on[PERF] {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
+    fn tick_weather_effects(&self, _host: &mut dyn ClientHost, _e: &mut TickWeatherEffectsEvent<'_>) -> Flow {
+        if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
     }
 
     fn entity_shadows(&self, _host: &dyn ClientHost, _e: &mut EntityShadowsEvent) -> Flow {
-        if state().on[PERF] {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
+        if state().on[PERF] { Flow::Cancel } else { Flow::Continue }
     }
 
     fn view_bobbing(&self, _host: &dyn ClientHost, event: &mut ViewBobbingEvent) {
@@ -630,26 +503,14 @@ impl Hooks for MyClient {
         }
         let size = state().size;
         let p = [event.point[0] * size[0], event.point[1] * size[1]];
-        if click(host, p) {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
+        if click(host, p) { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn mouse_button_pre(
-        &self,
-        host: &mut dyn ClientHost,
-        event: &mut MouseButtonPreEvent,
-    ) -> Flow {
+    fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut MouseButtonPreEvent) -> Flow {
         if event.button != 0 || !event.pressed {
             return Flow::Continue;
         }
         let p = host.cursor();
-        if click(host, p) {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
+        if click(host, p) { Flow::Cancel } else { Flow::Continue }
     }
 }
