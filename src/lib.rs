@@ -46,9 +46,9 @@ const RADIUS: i32 = 12;
 const LAYERS: usize = 17;
 
 const MENU_X: f32 = 8.0;
-const MENU_Y: f32 = 40.0;
-const MENU_W: f32 = 96.0;
-const ROW_H: f32 = 18.0;
+const MENU_Y: f32 = 60.0;
+const MENU_W: f32 = 112.0;
+const ROW_H: f32 = 20.0;
 
 struct State {
     on: [bool; MOD_COUNT],
@@ -118,15 +118,15 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn screen_up(host: &dyn ClientHost) -> bool {
-    host.millis().saturating_sub(state().screen_seen) < 150
+// 不再用 screen_up 拦截，避免移动端触控界面一直刷新 screen_seen
+fn screen_up(_host: &dyn ClientHost) -> bool {
+    false
 }
 
 fn page_count() -> usize {
     (TOTAL_ITEMS + PER_PAGE - 1) / PER_PAGE
 }
 
-// 兼容 ABI1：用名称判断敌对生物
 fn is_enemy_kind(kind: &str) -> bool {
     let k = kind.to_lowercase();
     [
@@ -320,10 +320,6 @@ fn switch_hotbar(host: &mut dyn ClientHost, slot: usize) {
 }
 
 fn auto_tool(host: &mut dyn ClientHost) {
-    if screen_up(host) {
-        return;
-    }
-
     let Some(CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
         return;
     };
@@ -375,10 +371,6 @@ fn auto_tool(host: &mut dyn ClientHost) {
 }
 
 fn auto_weapon(host: &mut dyn ClientHost) {
-    if screen_up(host) {
-        return;
-    }
-
     let Some(CrosshairTarget::Entity { entity, .. }) = host.crosshair_target() else {
         return;
     };
@@ -538,7 +530,7 @@ fn push_box(lines: &mut Vec<WorldLine>, min: [f64; 3], size: [f64; 3], color: u3
 }
 
 fn click(host: &dyn ClientHost, p: [f32; 2]) -> bool {
-    if !host.playing() || screen_up(host) {
+    if !host.playing() {
         return false;
     }
 
@@ -691,23 +683,19 @@ impl Hooks for MyClient {
             }
 
             let now = host.millis();
-            if on[ATTACK]
-                && now.saturating_sub(last) >= wait
-                && !screen_up(host)
-                && can_attack(host, me, range)
-            {
+            if on[ATTACK] && now.saturating_sub(last) >= wait && can_attack(host, me, range) {
                 let _ = host.click_mapping("key.attack");
                 state().last_attack = now;
             }
         }
 
-        // 自动疾跑：改用 host.mapping 兼容 ABI1
+        // 自动疾跑
         let forward = host
             .mapping("key.forward")
             .ok()
             .flatten()
             .is_some_and(|m| m.down);
-        let want = state().on[SPRINT] && forward && !screen_up(host);
+        let want = state().on[SPRINT] && forward;
         let owned = state().sprinting;
         let down = host
             .mapping("key.sprint")
@@ -732,7 +720,13 @@ impl Hooks for MyClient {
     }
 
     fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
-        if event.gui_hidden || !host.playing() || screen_up(host) {
+        // 无论是否显示，先记录尺寸，避免触摸坐标变成 0
+        let size = event.batch.size();
+        if size[0] > 0.0 && size[1] > 0.0 {
+            state().size = size;
+        }
+
+        if !host.playing() {
             return;
         }
 
@@ -740,7 +734,6 @@ impl Hooks for MyClient {
         let pc = page_count();
         let (on, open, fps, mut page) = {
             let mut s = state();
-            s.size = event.batch.size();
             s.frames += 1;
             if now.saturating_sub(s.fps_since) >= 1000 {
                 s.fps = s.frames;
@@ -798,10 +791,11 @@ impl Hooks for MyClient {
             }
         }
 
+        // 快捷栏 Debug 放到菜单下方，不重叠
         if on[HUD] && !open {
             if let Some(p) = host.local_player() {
                 if let Some(inv) = p.inventory(host) {
-                    let mut y = 52.0;
+                    let mut y = 110.0;
                     for slot in 0..9 {
                         let Some(stack) = inv.get(slot) else {
                             continue;
@@ -814,7 +808,7 @@ impl Hooks for MyClient {
                         let text = format!("槽{}: {}", slot, short);
                         event.batch.text(&text, [8.0, y], 0xFFFFFF00, false);
                         y += 10.0;
-                        if y > 120.0 {
+                        if y > 190.0 {
                             break;
                         }
                     }
@@ -822,11 +816,12 @@ impl Hooks for MyClient {
             }
         }
 
-        event.batch.fill([MENU_X, MENU_Y, MENU_W, ROW_H - 2.0], 0xC0000000);
-        let title = format!("MyClient 菜单 ({}/{})", page + 1, pc);
+        // 菜单标题
+        event.batch.fill([MENU_X, MENU_Y, MENU_W, ROW_H - 2.0], 0xD0000000);
+        let title = format!("★ MyClient 菜单 ({}/{}) ★", page + 1, pc);
         event
             .batch
-            .text(&title, [MENU_X + 6.0, MENU_Y + 5.0], 0xFFFFFF55, false);
+            .text(&title, [MENU_X + 4.0, MENU_Y + 5.0], 0xFFFFFF55, false);
 
         if open {
             let page_start = page * PER_PAGE;
@@ -852,7 +847,7 @@ impl Hooks for MyClient {
                     0xFFCCCCCC
                 };
 
-                event.batch.fill([x, y, MENU_W, ROW_H - 2.0], 0xA0000000);
+                event.batch.fill([x, y, MENU_W, ROW_H - 2.0], 0xB0000000);
                 event.batch.text(&text, [x + 4.0, y + 4.0], color, false);
             }
         }
@@ -902,15 +897,22 @@ impl Hooks for MyClient {
         }
     }
 
-    fn screen_render_post(&self, host: &dyn ClientHost, _e: &mut ScreenRenderPostEvent<'_>) {
-        state().screen_seen = host.millis();
+    fn screen_render_post(&self, _host: &dyn ClientHost, _e: &mut ScreenRenderPostEvent<'_>) {
+        // 不再刷新 screen_seen，避免移动端触控 UI 永久触发
     }
 
     fn touch_input(&self, host: &mut dyn ClientHost, event: &mut TouchInputEvent) -> Flow {
         if event.cancelled || event.phase != 0 {
             return Flow::Continue;
         }
-        let size = state().size;
+        let size = {
+            let s = state();
+            if s.size[0] > 0.0 && s.size[1] > 0.0 {
+                s.size
+            } else {
+                [960.0, 540.0]
+            }
+        };
         let p = [event.point[0] * size[0], event.point[1] * size[1]];
         if click(host, p) {
             Flow::Cancel
