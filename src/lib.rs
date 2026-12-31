@@ -1,8 +1,7 @@
 use std::sync::{Mutex, MutexGuard};
 use mod_api::{
-    ClientHost, ClientTickPreEvent, CrosshairTarget, EntityShadowsEvent, Flow, RenderLevelStage,
-    RenderLevelStageEvent, RenderWeatherEvent, TickWeatherEffectsEvent, ViewBobbingEvent,
-    WorldDepth, WorldLine, GuiRenderPostEvent, Hooks, KeyRegistration,
+    ClientHost, ClientTickPreEvent, CrosshairTarget, Flow, RenderLevelStage,
+    RenderLevelStageEvent, WorldDepth, WorldLine, GuiRenderPostEvent, Hooks, KeyRegistration,
     MouseButtonPreEvent, Registrar, RegistrationContext, ScreenRenderPostEvent, SettingSpec,
     TouchInputEvent,
 };
@@ -127,6 +126,44 @@ fn page_count() -> usize {
     (TOTAL_ITEMS + PER_PAGE - 1) / PER_PAGE
 }
 
+// 兼容 ABI1：用名称判断敌对生物
+fn is_enemy_kind(kind: &str) -> bool {
+    let k = kind.to_lowercase();
+    [
+        "zombie",
+        "skeleton",
+        "creeper",
+        "spider",
+        "slime",
+        "enderman",
+        "witch",
+        "pillager",
+        "vindicator",
+        "ravager",
+        "phantom",
+        "drowned",
+        "husk",
+        "stray",
+        "blaze",
+        "ghast",
+        "magma",
+        "piglin",
+        "hoglin",
+        "zoglin",
+        "wither",
+        "dragon",
+        "silverfish",
+        "endermite",
+        "guardian",
+        "shulker",
+        "vex",
+        "evoker",
+        "illusioner",
+    ]
+    .iter()
+    .any(|name| k.contains(name))
+}
+
 fn label(s: &State, idx: usize) -> String {
     if idx < MOD_COUNT {
         format!("{} {}", if s.on[idx] { "[开]" } else { "[关]" }, MODULES[idx])
@@ -155,7 +192,9 @@ fn inside(p: [f32; 2], at: [f32; 2]) -> bool {
 
 fn block_name(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
     let level = host.level(host.dimension())?;
-    let text = level.block_state(host, pos).and_then(|st| host.block_state_string(st))?;
+    let text = level
+        .block_state(host, pos)
+        .and_then(|st| host.block_state_string(st))?;
     Some(text.split('[').next().unwrap_or("").to_string())
 }
 
@@ -344,7 +383,7 @@ fn auto_weapon(host: &mut dyn ClientHost) {
         return;
     };
     let kind = entity.kind(host).map(|k| k.id(host)).unwrap_or_default();
-    if !host.entity_type_is_enemy(&kind) {
+    if !is_enemy_kind(&kind) {
         return;
     }
 
@@ -427,7 +466,7 @@ fn scan_mobs(host: &dyn ClientHost, me: [f64; 3]) {
             continue;
         }
 
-        if !host.entity_type_is_enemy(&kind) {
+        if !is_enemy_kind(&kind) {
             continue;
         }
 
@@ -472,8 +511,7 @@ fn can_attack(host: &dyn ClientHost, me: [f64; 3], range: f64) -> bool {
         return false;
     };
     let kind = entity.kind(host).map(|k| k.id(host)).unwrap_or_default();
-    host.entity_type_is_enemy(&kind)
-        && entity.position(host).is_some_and(|p| distance(me, p) <= range)
+    is_enemy_kind(&kind) && entity.position(host).is_some_and(|p| distance(me, p) <= range)
 }
 
 fn push_box(lines: &mut Vec<WorldLine>, min: [f64; 3], size: [f64; 3], color: u32) {
@@ -663,11 +701,12 @@ impl Hooks for MyClient {
             }
         }
 
+        // 自动疾跑：改用 host.mapping 兼容 ABI1
         let forward = host
-            .mapping_physical_down("key.forward")
+            .mapping("key.forward")
             .ok()
             .flatten()
-            .unwrap_or(false);
+            .is_some_and(|m| m.down);
         let want = state().on[SPRINT] && forward && !screen_up(host);
         let owned = state().sprinting;
         let down = host
@@ -860,41 +899,6 @@ impl Hooks for MyClient {
         }
         if !lines.is_empty() {
             let _ = event.draw.lines(&lines);
-        }
-    }
-
-    fn render_weather(&self, _host: &mut dyn ClientHost, _e: &mut RenderWeatherEvent<'_>) -> Flow {
-        if state().on[PERF] {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
-    }
-
-    fn tick_weather_effects(
-        &self,
-        _host: &mut dyn ClientHost,
-        _e: &mut TickWeatherEffectsEvent<'_>,
-    ) -> Flow {
-        if state().on[PERF] {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
-    }
-
-    fn entity_shadows(&self, _host: &dyn ClientHost, _e: &mut EntityShadowsEvent) -> Flow {
-        if state().on[PERF] {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
-    }
-
-    fn view_bobbing(&self, _host: &dyn ClientHost, event: &mut ViewBobbingEvent) {
-        if state().on[PERF] {
-            event.bob_view = false;
-            event.strength = 0.0;
         }
     }
 
